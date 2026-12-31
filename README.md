@@ -1,6 +1,6 @@
 # RSCode Setup
 
-Instalador todo-en-uno de **RSCode** (Visual Studio Code reconstruido en Rust) con mi configuración personal: tema **Gruvbox Dark Soft**, fuente **Fira Code**, zoom con **Ctrl + rueda del ratón**, extensiones, atajos y terminal personalizada.
+Instalador todo-en-uno de **RSCode** (Visual Studio Code reconstruido en Rust) con mi configuración personal: tema **Gruvbox Dark Soft**, fuente **Fira Code**, zoom con **Ctrl + rueda del ratón**, extensiones, atajos, terminal personalizada y **perfil volátil en RAM** (`rscode-ram`) como en mi PC.
 
 - **Linux (Linux Mint / Ubuntu / Debian y derivadas):** `install.sh` — **sin `sudo`**, todo en tu carpeta de usuario y sin instalar paquetes del sistema.
 - **Windows 10/11:** `install.bat` — **sin administrador**, todo en `%LOCALAPPDATA%` y `%USERPROFILE%`.
@@ -38,8 +38,11 @@ rscode
 bash install.sh                 # instala todo (recomendado)
 bash install.sh --no-shell      # no toca ~/.bashrc ni instala Starship/eza/zoxide/direnv/fastfetch
 bash install.sh --no-extensions # no descarga extensiones
+bash install.sh --no-ram        # sin la optimización de perfil en RAM (lanzadores normales)
 bash install.sh --help
 ```
+
+La optimización de RAM (`rscode-ram` / `rscode-gui`) tampoco necesita permisos: mueve `logs`, `workspaceStorage` y `globalStorage` a `/dev/shm/rscode-ram` y guarda una copia persistente en `~/.local/share/rscode-ram-store`, sincronizando al cerrar RSCode. Si tu sistema no tuviera `/dev/shm`, puedes usar `--no-ram`.
 
 ---
 
@@ -78,6 +81,7 @@ El `.bat` se autoextrae un script de PowerShell (ya incluido en Windows), descar
 | **Editor** | Minimap desactivado, zoom con Ctrl+rueda, colores de terminal personalizados |
 | **Terminal integrada** | Fira Code, tamaño 14, ligaduras, cursor línea parpadeante, zoom con Ctrl+rueda, sin sugerencias |
 | **Terminal de Linux** | Starship con mi tema, eza, zoxide (`cd` inteligente), direnv, fastfetch, alias de git y banner de bienvenida |
+| **Optimización RAM (Linux)** | `rscode-ram`: logs y estado del perfil en `/dev/shm` (RAM) con copia persistente en disco y sincronización al cerrar la última ventana |
 
 ---
 
@@ -88,10 +92,14 @@ El `.bat` se autoextrae un script de PowerShell (ya incluido en Windows), descar
 | Ruta | Contenido |
 |---|---|
 | `~/.local/share/rscode/` | Aplicación RSCode |
-| `~/.local/bin/rscode` | Comando `rscode` |
+| `~/.local/bin/rscode` | Comando `rscode` (wrapper que inicializa el perfil en RAM) |
+| `~/.local/bin/rscode-gui` | Lanzador GUI con perfil en RAM y guardado al cerrar |
+| `~/.local/bin/rscode-ram` | Script que gestiona el perfil volátil en RAM |
+| `~/.local/share/rscode-ram-store/` | Copia persistente en disco del perfil volátil |
+| `/dev/shm/rscode-ram/` | Perfil volátil en RAM (temporal, por usuario; se recrea al iniciar) |
 | `~/.local/bin/{starship,eza,zoxide,direnv,fastfetch}` | Herramientas de terminal (solo si no las tenías ya) |
 | `~/.local/share/fonts/FiraCode/` | Fuente Fira Code |
-| `~/.local/share/applications/com.rokartur.rscode.desktop` | Acceso directo en el menú |
+| `~/.local/share/applications/com.rokartur.rscode.desktop` | Acceso directo en el menú (usa `rscode-gui`) |
 | `~/.rscode/User/settings.json` | Ajustes (tema, fuente, zoom, terminal…) |
 | `~/.rscode/User/keybindings.json` | Atajos |
 | `~/.config/starship.toml` | Tema de Starship |
@@ -117,13 +125,15 @@ Los archivos que ya existieran se guardan como copia de seguridad con la extensi
 ### Linux
 
 ```bash
-rm -rf ~/.local/share/rscode ~/.local/bin/rscode
+rm -rf ~/.local/share/rscode ~/.local/share/rscode-ram-store
+rm -f  ~/.local/bin/rscode ~/.local/bin/rscode-gui ~/.local/bin/rscode-ram
+rm -rf /dev/shm/rscode-ram
 rm -f  ~/.local/share/applications/com.rokartur.rscode.desktop
 rm -rf ~/.local/share/fonts/FiraCode
 rm -rf ~/.config/rscode-setup
 ```
 
-Y borra el bloque `# >>> rscode-setup >>>` … `# <<< rscode-setup <<<` de tu `~/.bashrc`. Si quieres borrar también tus ajustes y extensiones de RSCode: `rm -rf ~/.rscode` (¡esto elimina toda tu configuración de RSCode!).
+Y borra el bloque `# >>> rscode-setup >>>` … `# <<< rscode-setup <<<` de tu `~/.bashrc`. Si quieres borrar también tus ajustes y extensiones de RSCode: `rm -rf ~/.rscode` (¡esto elimina toda tu configuración de RSCode!). Antes de borrar `~/.rscode`, ejecuta `rscode-ram save` con RSCode cerrado si quieres conservar el último estado guardado.
 
 ### Windows
 

@@ -16,11 +16,14 @@
 #    - Ajustes y atajos de teclado (Ctrl+Enter para ejecutar código)
 #    - Terminal como la mía: Starship, eza, zoxide, direnv, fastfetch,
 #      alias de git, banner de bienvenida y prompt con colores
+#    - RSCode optimizado: perfil volátil (logs y estado) en RAM (/dev/shm)
+#      con copia persistente en disco, igual que en mi PC
 #
 #  Uso:
 #    bash install.sh                 # instala todo
 #    bash install.sh --no-shell      # sin tocar la terminal (~/.bashrc, Starship...)
 #    bash install.sh --no-extensions # sin descargar extensiones
+#    bash install.sh --no-ram        # sin la optimización de perfil en RAM
 # =============================================================================
 
 set -Eeuo pipefail
@@ -33,6 +36,7 @@ ICON_DIR="$HOME/.local/share/icons/hicolor/512x512/apps"
 
 WITH_SHELL=1
 WITH_EXTENSIONS=1
+WITH_RAM=1
 
 EXTENSIONS=(
     "jdinhlife.gruvbox"
@@ -64,6 +68,7 @@ for arg in "$@"; do
     case "$arg" in
         --no-shell)       WITH_SHELL=0 ;;
         --no-extensions)  WITH_EXTENSIONS=0 ;;
+        --no-ram)         WITH_RAM=0 ;;
         -h|--help)        usage; exit 0 ;;
         *)                die "Opción desconocida: $arg (usa --help)" ;;
     esac
@@ -155,6 +160,222 @@ write_file() { # destino; contenido por stdin (hace copia de seguridad si existe
 }
 
 # ============================================================================
+#  1b. Lanzadores (perfil volátil en RAM como en mi PC)
+# ============================================================================
+install_launchers() {
+    if [ "$WITH_RAM" -eq 1 ]; then
+        step "Instalando lanzadores con perfil en RAM (rscode-ram)..."
+
+        write_file "$BIN_DIR/rscode-ram" <<'RSCODE_RAM_SCRIPT_EOF'
+#!/usr/bin/env bash
+# Mantiene en RAM las partes volátiles del perfil de RSCode (logs y estado)
+# para evitar la latencia del disco, con copia persistente en disco.
+# Instalado por RSCode Setup. No necesita permisos de administrador.
+set -euo pipefail
+
+REAL="$HOME/.rscode"
+RAM="${RSCODE_RAM_DIR:-/dev/shm/rscode-ram}"
+STORE="${XDG_DATA_HOME:-$HOME/.local/share}/rscode-ram-store"
+HASH_FILE="$RAM/.state-hash"
+ITEMS=("logs" "User/workspaceStorage" "User/globalStorage")
+
+ensure_dirs() {
+    mkdir -p "$RAM" "$STORE" "$REAL/User"
+}
+
+is_running() {
+    pgrep -x rscode >/dev/null 2>&1
+}
+
+state_hash() {
+    (
+        cd "$RAM" 2>/dev/null || exit 0
+        for rel in "${ITEMS[@]}"; do
+            [ -d "$rel" ] || continue
+            find "$rel" -type f -printf '%p %s %T@\n'
+        done | LC_ALL=C sort
+    ) | sha256sum | awk '{print $1}'
+}
+
+write_snapshot() {
+    local tmp="$STORE.tmp.$$"
+    local old="$STORE.old.$$"
+    rm -rf "$tmp"
+    mkdir -p "$tmp"
+    for rel in "${ITEMS[@]}"; do
+        [ -d "$RAM/$rel" ] || continue
+        mkdir -p "$tmp/$(dirname "$rel")"
+        cp -a "$RAM/$rel" "$tmp/$rel"
+    done
+    if is_running; then
+        rm -rf "$tmp"
+        return 1
+    fi
+    rm -rf "$old"
+    if [ -e "$STORE" ]; then
+        mv "$STORE" "$old"
+    fi
+    mv "$tmp" "$STORE"
+    rm -rf "$old"
+}
+
+save_store() {
+    is_running && return 0
+    local h
+    h="$(state_hash)"
+    if [ -f "$HASH_FILE" ] && [ "$(cat "$HASH_FILE" 2>/dev/null || true)" = "$h" ]; then
+        return 0
+    fi
+    is_running && return 0
+    write_snapshot || return 0
+    printf '%s\n' "$h" > "$HASH_FILE"
+}
+
+migrate_item() {
+    local rel="$1"
+    local live="$REAL/$rel"
+    local ram="$RAM/$rel"
+    local store="$STORE/$rel"
+
+    mkdir -p "$(dirname "$live")" "$(dirname "$ram")" "$(dirname "$store")"
+
+    if [ -d "$live" ] && [ ! -L "$live" ]; then
+        # Primera vez: guardar copia persistente y mover el estado vivo a RAM.
+        local tmp="$store.tmp.$$"
+        rm -rf "$tmp"
+        cp -a "$live" "$tmp"
+        rm -rf "$store"
+        mv "$tmp" "$store"
+        rm -rf "$ram"
+        cp -a "$store" "$ram"
+        rm -rf "$live"
+        ln -s "$ram" "$live"
+    elif [ -L "$live" ]; then
+        local target
+        target="$(readlink "$live")"
+        if [ "$target" != "$ram" ]; then
+            rm -f "$live"
+            ln -s "$ram" "$live"
+        fi
+        if [ ! -e "$ram" ]; then
+            if [ -e "$store" ]; then
+                cp -a "$store" "$ram"
+            else
+                mkdir -p "$ram"
+            fi
+        fi
+    else
+        if [ -e "$live" ]; then
+            rm -rf "$live"
+        fi
+        if [ ! -e "$ram" ]; then
+            if [ -e "$store" ]; then
+                cp -a "$store" "$ram"
+            else
+                mkdir -p "$ram"
+            fi
+        fi
+        ln -s "$ram" "$live"
+    fi
+}
+
+cmd_init() {
+    ensure_dirs
+    for rel in "${ITEMS[@]}"; do
+        migrate_item "$rel"
+    done
+    if [ ! -f "$HASH_FILE" ] && ! is_running; then
+        if write_snapshot; then
+            state_hash > "$HASH_FILE"
+        fi
+    fi
+}
+
+cmd_save() {
+    [ -d "$RAM" ] || return 0
+    save_store
+}
+
+cmd_watch() {
+    cmd_init
+    exec 9>"$RAM/.watch.lock"
+    if ! flock -n 9; then
+        exit 0
+    fi
+    trap 'save_store >/dev/null 2>&1 || true' EXIT
+    trap 'exit 0' TERM INT HUP
+    while true; do
+        sleep 8
+        save_store >/dev/null 2>&1 || true
+    done
+}
+
+case "${1:-}" in
+    init)    cmd_init ;;
+    save)    cmd_save ;;
+    watch)   cmd_watch ;;
+    status)
+        for rel in "${ITEMS[@]}"; do
+            printf '%-28s ' "$rel"
+            if [ -L "$REAL/$rel" ]; then
+                printf '%s\n' "-> $(readlink "$REAL/$rel")"
+            else
+                printf '%s\n' "NO ES ENLACE"
+            fi
+        done
+        printf 'store: %s\n' "$STORE"
+        is_running && printf 'rscode: en ejecución\n' || printf 'rscode: detenido\n'
+        ;;
+    *)
+        echo "Uso: $(basename "$0") {init|save|watch|status}" >&2
+        exit 2
+        ;;
+esac
+RSCODE_RAM_SCRIPT_EOF
+
+        write_file "$BIN_DIR/rscode-gui" <<'RSCODE_GUI_EOF'
+#!/usr/bin/env bash
+# Lanzador de RSCode: perfil volátil en RAM, extensión/ajustes en disco.
+# Sincroniza el estado a disco cuando se cierra la última ventana.
+set -u
+
+RAMCTL="$HOME/.local/bin/rscode-ram"
+"$RAMCTL" init >/dev/null 2>&1 || true
+
+"$HOME/.local/share/rscode/rscode" "$@"
+rc=$?
+
+if ! pgrep -x rscode >/dev/null 2>&1; then
+    "$RAMCTL" save >/dev/null 2>&1 || true
+fi
+exit "$rc"
+RSCODE_GUI_EOF
+
+        write_file "$BIN_DIR/rscode" <<'RSCODE_CLI_EOF'
+#!/usr/bin/env bash
+# Wrapper del CLI de RSCode para asegurar que el perfil en RAM esté inicializado.
+"$HOME/.local/bin/rscode-ram" init >/dev/null 2>&1 || true
+exec "$HOME/.local/share/rscode/bin/rscode" "$@"
+RSCODE_CLI_EOF
+
+        chmod +x "$BIN_DIR/rscode-ram" "$BIN_DIR/rscode-gui" "$BIN_DIR/rscode"
+        "$BIN_DIR/rscode-ram" init >/dev/null 2>&1 || true
+        ok "rscode-ram y rscode-gui instalados (perfil en RAM + guardado en disco)"
+        ok "Comando disponible en $BIN_DIR/rscode"
+        GUI_EXEC="$BIN_DIR/rscode-gui"
+    else
+        if [ -e "$BIN_DIR/rscode" ] || [ -L "$BIN_DIR/rscode" ]; then
+            if [ ! -L "$BIN_DIR/rscode" ] || [ "$(readlink "$BIN_DIR/rscode")" != "$APP_DIR/bin/rscode" ]; then
+                mv "$BIN_DIR/rscode" "$BIN_DIR/rscode.bak.$(date +%Y%m%d-%H%M%S)"
+            fi
+        fi
+        ln -sfn "$APP_DIR/bin/rscode" "$BIN_DIR/rscode"
+        ok "Comando disponible en $BIN_DIR/rscode (sin optimización de RAM)"
+        GUI_EXEC="$APP_DIR/rscode"
+    fi
+}
+
+# ============================================================================
 #  1. RSCode
 # ============================================================================
 install_rscode() {
@@ -182,14 +403,9 @@ install_rscode() {
     mv "$APP_DIR.new" "$APP_DIR"
     ok "RSCode instalado en $APP_DIR"
 
-    # Comando `rscode` en ~/.local/bin
-    if [ -e "$BIN_DIR/rscode" ] || [ -L "$BIN_DIR/rscode" ]; then
-        if [ ! -L "$BIN_DIR/rscode" ] || [ "$(readlink "$BIN_DIR/rscode")" != "$APP_DIR/bin/rscode" ]; then
-            mv "$BIN_DIR/rscode" "$BIN_DIR/rscode.bak.$(date +%Y%m%d-%H%M%S)"
-        fi
-    fi
-    ln -sfn "$APP_DIR/bin/rscode" "$BIN_DIR/rscode"
-    ok "Comando disponible en $BIN_DIR/rscode"
+    # Lanzadores: wrapper CLI + GUI (con perfil en RAM si WITH_RAM=1)
+    local GUI_EXEC
+    install_launchers
 
     # Icono
     if [ -f "$APP_DIR/rscode.png" ]; then
@@ -204,7 +420,7 @@ install_rscode() {
 Name=RSCode
 Comment=Code Editing. Redefined.
 GenericName=Text Editor
-Exec=$APP_DIR/rscode %F
+Exec=$GUI_EXEC %F
 Icon=$icon
 Type=Application
 StartupNotify=false
@@ -216,7 +432,7 @@ Keywords=vscode;
 
 [Desktop Action new-empty-window]
 Name=New Empty Window
-Exec=$APP_DIR/rscode --new-window %F
+Exec=$GUI_EXEC --new-window %F
 Icon=$icon
 EOF
 
